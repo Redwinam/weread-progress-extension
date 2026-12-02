@@ -14,7 +14,7 @@ function fixture() {
   const win = { ...target(),
     requestAnimationFrame(fn) { const id = next++; frames.set(id, fn); return id },
     cancelAnimationFrame(id) { frames.delete(id) },
-    setTimeout(fn) { const id = next++; timers.set(id, fn); return id },
+    setTimeout(fn, delay) { const id = next++; timers.set(id, { fn, delay }); return id },
     clearTimeout(id) { timers.delete(id) },
     setInterval(fn) { const id = next++; intervals.set(id, fn); return id },
     clearInterval(id) { intervals.delete(id) },
@@ -35,7 +35,7 @@ test("高频切章事件合并刷新并替换延时任务，销毁释放所有�
   f.win.observer.callback([{ target: { own: false } }])
   for (let i = 0; i < 20; i++) observer.followUp()
   assert.equal(f.frames.size, 1)
-  assert.equal(f.timers.size, 3)
+  assert.equal(f.timers.size, 4)
   assert.equal(f.intervals.size, 1)
   f.flush()
   assert.equal(count, 2)
@@ -46,6 +46,28 @@ test("高频切章事件合并刷新并替换延时任务，销毁释放所有�
   assert.equal(f.win.listeners.size + f.doc.listeners.size, 0)
   observer.followUp()
   assert.equal(f.frames.size, 0)
+})
+
+test("持续 DOM 变更按时间节流并在销毁时取消尾随刷新", () => {
+  const f = fixture()
+  let count = 0
+  const observer = observeReader(f.win, f.doc, () => count++)
+  f.flush()
+  for (let i = 0; i < 1000; i++) f.win.observer.callback([{ target: {} }])
+  assert.equal(f.timers.size, 1)
+  assert.equal(f.frames.size, 0)
+  const [id, timer] = [...f.timers][0]
+  assert.equal(timer.delay, 100)
+  f.timers.delete(id)
+  timer.fn()
+  f.flush()
+  assert.equal(count, 2)
+  f.win.observer.callback([{ target: {} }])
+  observer.destroy()
+  assert.equal(f.timers.size, 0)
+  timer.fn()
+  f.flush()
+  assert.equal(count, 2)
 })
 
 test("页面卸载清理，往返缓存保留监听", () => {

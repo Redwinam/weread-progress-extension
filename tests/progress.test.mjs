@@ -34,3 +34,16 @@ test("异常和隐藏的翻页按钮不会导致 NaN 或除零", () => {
   doc.querySelectorAll = () => [bad, hidden]
   assert.equal(readPagerCenter(doc, (node) => node.style), null)
 })
+
+test("双栏和滚屏切换时重新定位，零页数据不会被当作进度", () => {
+  let buttons = [{ getBoundingClientRect: () => ({ top: 60, width: 20, height: 40 }) }]
+  const doc = { querySelector: () => ({ textContent: "第 0 / 0 页" }), querySelectorAll: (selector) =>
+    selector === ".renderTarget_pager_button" ? buttons : [{ textContent: "第 0 / 0 页" }] }
+  const style = () => ({})
+  assert.equal(readPagerCenter(doc, style), 80)
+  assert.equal(readProgress(doc), null)
+  buttons = []
+  assert.equal(readPagerCenter(doc, style), null)
+  buttons = [{ getBoundingClientRect: () => ({ top: 120, width: 20, height: 20 }) }]
+  assert.equal(readPagerCenter(doc, style), 130)
+})

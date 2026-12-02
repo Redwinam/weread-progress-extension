@@ -44,6 +44,7 @@ function readPagerCenter(doc, getStyle) {
 function observeReader(win, doc, refresh, isOwnMutation = () => false) {
   let stopped = false
   let frame = null
+  let mutationTimer = null
   let timers = []
   const cleanups = []
   const queue = () => {
@@ -65,7 +66,10 @@ function observeReader(win, doc, refresh, isOwnMutation = () => false) {
     target.addEventListener(type, listener, options)
     cleanups.push(() => target.removeEventListener(type, listener, options))   }
   const observer = new win.MutationObserver((mutations) => {
-    if (mutations.some((mutation) => !isOwnMutation(mutation.target))) queue()   })
+    if (stopped || mutationTimer !== null || !mutations.some((mutation) => !isOwnMutation(mutation.target))) return
+    mutationTimer = win.setTimeout(() => {
+      mutationTimer = null
+      queue()     }, 100)   })
   if (doc.documentElement) observer.observe(doc.documentElement, {
     subtree: true, childList: true, characterData: true,
     attributes: true, attributeFilter: ["class"]   })
@@ -82,6 +86,7 @@ function observeReader(win, doc, refresh, isOwnMutation = () => false) {
     stopped = true
     observer.disconnect()
     win.clearInterval(interval)
+    if (mutationTimer !== null) win.clearTimeout(mutationTimer)
     timers.forEach((timer) => win.clearTimeout(timer))
     if (frame !== null) win.cancelAnimationFrame(frame)
     cleanups.forEach((cleanup) => cleanup())   }
