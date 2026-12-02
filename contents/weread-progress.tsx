@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { PlasmoCSConfig, PlasmoGetStyle } from "plasmo"
 
 import cssText from "data-text:~/contents/weread-progress.css"
+import { formatProgress, readPagerCenter, readProgress } from "../src/progress.mjs"
+import { observeReader } from "../src/observer.mjs"
 
 export const config: PlasmoCSConfig = {
   matches: ["https://weread.qq.com/web/reader*"],
@@ -15,204 +17,66 @@ export const getStyle: PlasmoGetStyle = () => {
   return style
 }
 
-type ReaderState = {
-  progress: number
-  dark: boolean
-}
-
-type ProgressStyle = CSSProperties & {
-  "--wrp-bottom": string
-  "--wrp-progress": string
-}
-
-const FOLLOW_UP_DELAYS = [120, 520, 1400]
-
-function parseProgress(text?: string | null): number | null {
-  if (!text) return null
-
-  // 限定在“读到”语义中取值，避免误读“推荐值 74%”。
-  const match = text.match(/(?:当前)?(?:已)?读到\s*(\d+(?:\.\d+)?)\s*%/)
-  if (!match) return null
-
-  const value = Number(match[1])
-  return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null
-}
-
-function readProgress(): number | null {
-  const selectedProgress = document.querySelector(
-    ".readerCatalog_list_item_selected .readerCatalog_list_item_meta_progress"
-  )
-  const catalogValue = parseProgress(selectedProgress?.textContent)
-  if (catalogValue !== null) return catalogValue
-
-  const noteNodes = document.querySelectorAll(
-    ".wr_reader_note_panel_header_cell_info_info"
-  )
-  for (const node of noteNodes) {
-    const value = parseProgress(node.textContent)
-    if (value !== null) return value
-  }
-
-  // 兼容微信读书灰度版本的轻微类名调整，但不扫描全页百分比。
-  const fallbackNodes = document.querySelectorAll(
-    '.readerCatalog [class*="progress"], .readerNotePanel [class*="info"]'
-  )
-  for (const node of fallbackNodes) {
-    const value = parseProgress(node.textContent)
-    if (value !== null) return value
-  }
-
-  return null
-}
-
-function readDarkTheme(): boolean {
-  return /darkTheme/i.test(document.body?.className || "")
-}
-
-function formatProgress(value: number): string {
-  return Number.isInteger(value)
-    ? String(value)
-    : value.toFixed(1).replace(/\.0$/, "")
-}
-
-function readPagerCenter(): number | null {
-  const buttons = Array.from(
-    document.querySelectorAll<HTMLElement>(".renderTarget_pager_button")
-  ).filter((button) => {
-    const rect = button.getBoundingClientRect()
-    const style = getComputedStyle(button)
-    return (
-      rect.width > 0 &&
-      rect.height > 0 &&
-      style.display !== "none" &&
-      style.visibility !== "hidden"
-    )
-  })
-
-  if (buttons.length === 0) return null
-
-  return (
-    buttons.reduce((sum, button) => {
-      const rect = button.getBoundingClientRect()
-      return sum + rect.top + rect.height / 2
-    }, 0) / buttons.length
-  )
-}
+type ReaderState = { progress: number; dark: boolean }
+type ProgressStyle = CSSProperties & { "--wrp-bottom": string; "--wrp-progress": string }
 
 function ProgressOverlay() {
   const [reader, setReader] = useState<ReaderState | null>(null)
   const [bottom, setBottom] = useState<number | null>(null)
   const rootRef = useRef<HTMLButtonElement>(null)
-  const frameRef = useRef<number | null>(null)
-  const followUpTimersRef = useRef<number[]>([])
+  const followUpRef = useRef<() => void>(() => {})
 
   const updatePosition = useCallback(() => {
     const root = rootRef.current
-    const pagerCenter = readPagerCenter()
-
-    if (!root || pagerCenter === null) return
-
-    const rootHeight = root.getBoundingClientRect().height
-    const nextBottom = Math.max(
-      18,
-      Math.round(window.innerHeight - pagerCenter - rootHeight / 2)
-    )
-    setBottom((current) => (current === nextBottom ? current : nextBottom))
+    const center = readPagerCenter(document, getComputedStyle)
+    if (!root || center === null) {
+      setBottom(null)
+      return
+    }
+    const height = root.getBoundingClientRect().height
+    if (!Number.isFinite(height) || !Number.isFinite(window.innerHeight)) {
+      setBottom(null)
+      return
+    }
+    const next = Math.max(18, Math.round(window.innerHeight - center - height / 2))
+    setBottom((current) => current === next ? current : next)
   }, [])
 
   const refresh = useCallback(() => {
-    frameRef.current = null
-
-    const progress = readProgress()
+    const progress = readProgress(document)
     if (progress !== null) {
-      const nextState = {
-        progress,
-        dark: readDarkTheme()
-      }
-      setReader((current) => {
-        if (
-          current &&
-          current.progress === nextState.progress &&
-          current.dark === nextState.dark
-        ) {
-          return current
-        }
-        return nextState
-      })
+      const dark = /darkTheme/i.test(document.body?.className || "")
+      setReader((current) => current?.progress === progress && current.dark === dark
+        ? current : { progress, dark })
+    } else {
+      setReader(null)
     }
-
-    requestAnimationFrame(updatePosition)
+    updatePosition()
   }, [updatePosition])
-
-  const queueRefresh = useCallback(() => {
-    if (frameRef.current !== null) return
-    frameRef.current = requestAnimationFrame(refresh)
-  }, [refresh])
-
-  const followUpRefresh = useCallback(() => {
-    queueRefresh()
-    for (const delay of FOLLOW_UP_DELAYS) {
-      followUpTimersRef.current.push(window.setTimeout(queueRefresh, delay))
-    }
-  }, [queueRefresh])
 
   useLayoutEffect(() => {
     if (reader) updatePosition()
   }, [reader, updatePosition])
 
   useEffect(() => {
-    queueRefresh()
-
-    const observer = new MutationObserver(queueRefresh)
-    observer.observe(document.documentElement, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ["class"]
-    })
-
-    const handleVisibility = () => {
-      if (!document.hidden) followUpRefresh()
-    }
-
-    document.addEventListener("click", followUpRefresh, true)
-    document.addEventListener("keyup", followUpRefresh, true)
-    document.addEventListener("visibilitychange", handleVisibility)
-    window.addEventListener("scroll", queueRefresh, { passive: true })
-    window.addEventListener("resize", followUpRefresh, { passive: true })
-    window.addEventListener("hashchange", followUpRefresh)
-    window.addEventListener("popstate", followUpRefresh)
-    const intervalId = window.setInterval(queueRefresh, 3000)
-
+    const observer = observeReader(window, document, refresh)
+    followUpRef.current = observer.followUp
     return () => {
-      observer.disconnect()
-      document.removeEventListener("click", followUpRefresh, true)
-      document.removeEventListener("keyup", followUpRefresh, true)
-      document.removeEventListener("visibilitychange", handleVisibility)
-      window.removeEventListener("scroll", queueRefresh)
-      window.removeEventListener("resize", followUpRefresh)
-      window.removeEventListener("hashchange", followUpRefresh)
-      window.removeEventListener("popstate", followUpRefresh)
-      window.clearInterval(intervalId)
-      followUpTimersRef.current.forEach(window.clearTimeout)
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+      followUpRef.current = () => {}
+      observer.destroy()
     }
-  }, [followUpRefresh, queueRefresh])
+  }, [refresh])
 
   if (!reader) return null
-
   const displayValue = formatProgress(reader.progress)
   const style: ProgressStyle = {
     "--wrp-bottom": `${bottom ?? 18}px`,
     "--wrp-progress": `${reader.progress}%`
   }
-
   const openCatalog = () => {
     document.querySelector<HTMLElement>(".readerControls_item.catalog")?.click()
-    followUpRefresh()
+    followUpRef.current()
   }
-
   return (
     <button
       ref={rootRef}

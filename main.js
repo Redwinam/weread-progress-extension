@@ -2,243 +2,186 @@
 // @name         Weread-Progress-Show
 // @namespace    https://github.com/ralix/Weread-Progress-Show
 // @version      2.1.1
-// @description  在微信读书网页版底部居中显示阅读进度条，无需打开目录即可查看进度
+// @description  在微信读书网页版底部居中显示阅读进度条
 // @match        https://weread.qq.com/web/reader*
 // @grant        GM_addStyle
 // @run-at       document-idle
 // ==/UserScript==
-
+// 由 scripts/build-standalone.mjs 生成，请编辑 src/ 中的源码。
 (function () {
-  "use strict";
+"use strict";
+function parseProgress(text) {
+  if (typeof text !== "string") return null
+  const match = text.match(/(?:当前)?(?:已)?读到\s*(\d+(?:\.\d+)?)\s*%/)
+  if (!match) return null
+  const value = Number(match[1])
+  return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null }
+function readProgress(doc) {
+  const selected = doc.querySelector(
+    ".readerCatalog_list_item_selected .readerCatalog_list_item_meta_progress"
+  )
+  const value = parseProgress(selected?.textContent)
+  if (value !== null) return value
+  for (const selector of [
+    ".wr_reader_note_panel_header_cell_info_info",
+    '.readerCatalog [class*="progress"], .readerNotePanel [class*="info"]'
+  ]) {
+    for (const node of doc.querySelectorAll(selector)) {
+      const progress = parseProgress(node?.textContent)
+      if (progress !== null) return progress     }   }
+  return null }
+function formatProgress(value) {
+  if (!Number.isFinite(value)) return "--"
+  return Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, "") }
+function readPagerCenter(doc, getStyle) {
+  const centers = Array.from(doc.querySelectorAll(".renderTarget_pager_button"))
+    .map((button) => {
+      if (typeof button?.getBoundingClientRect !== "function") return null
+      const rect = button.getBoundingClientRect()
+      const style = getStyle(button)
+      if (!rect || !style || !Number.isFinite(rect.top) ||
+          !Number.isFinite(rect.height) || !Number.isFinite(rect.width) ||
+          rect.width <= 0 || rect.height <= 0 ||
+          style.display === "none" || style.visibility === "hidden") return null
+      const center = rect.top + rect.height / 2
+      return Number.isFinite(center) ? center : null     }).filter((center) => center !== null)
+  if (!centers.length) return null
+  const center = centers.reduce((mean, value) => mean + value / centers.length, 0)
+  return Number.isFinite(center) ? center : null }
 
-  var WIDGET_ID = "wr-progress-pill";
-  var STYLE_ID = "wr-progress-pill-style";
-  var LOG = "[weread-progress]";
+function observeReader(win, doc, refresh, isOwnMutation = () => false) {
+  let stopped = false
+  let frame = null
+  let timers = []
+  const cleanups = []
+  const queue = () => {
+    if (stopped || frame !== null) return
+    frame = win.requestAnimationFrame(() => {
+      frame = null
+      if (!stopped) refresh()     })   }
+  const followUp = () => {
+    if (stopped) return
+    timers.forEach((timer) => win.clearTimeout(timer))
+    timers = []
+    queue()
+    for (const delay of [120, 520, 1400]) {
+      const timer = win.setTimeout(() => {
+        timers = timers.filter((item) => item !== timer)
+        queue()       }, delay)
+      timers.push(timer)     }   }
+  const on = (target, type, listener, options) => {
+    target.addEventListener(type, listener, options)
+    cleanups.push(() => target.removeEventListener(type, listener, options))   }
+  const observer = new win.MutationObserver((mutations) => {
+    if (mutations.some((mutation) => !isOwnMutation(mutation.target))) queue()   })
+  if (doc.documentElement) observer.observe(doc.documentElement, {
+    subtree: true, childList: true, characterData: true,
+    attributes: true, attributeFilter: ["class"]   })
+  on(doc, "click", followUp, true)
+  on(doc, "keyup", followUp, true)
+  on(doc, "visibilitychange", () => { if (!doc.hidden) followUp() })
+  on(win, "scroll", queue, { passive: true })
+  on(win, "resize", followUp, { passive: true })
+  on(win, "hashchange", followUp)
+  on(win, "popstate", followUp)
+  const interval = win.setInterval(queue, 3000)
+  const destroy = () => {
+    if (stopped) return
+    stopped = true
+    observer.disconnect()
+    win.clearInterval(interval)
+    timers.forEach((timer) => win.clearTimeout(timer))
+    if (frame !== null) win.cancelAnimationFrame(frame)
+    cleanups.forEach((cleanup) => cleanup())   }
+  on(win, "pagehide", (event) => { if (!event.persisted) destroy() })
+  queue()
+  return { queue, followUp, destroy } }
 
-  function log() {
-    var args = [LOG];
-    for (var i = 0; i < arguments.length; i++) args.push(arguments[i]);
-    console.log.apply(console, args);
-  }
+function createWidget(doc, win, kind, css, followUp) {
+  const boost = kind === "boost"
+  const id = boost ? "wr-boost-reading-progress" : "wr-progress-pill"
+  const styleId = id + "-style"
+  let lastProgress = null
+  let root = null
+  const remove = () => { doc.getElementById(id)?.remove(); root = null }
+  doc.getElementById(styleId)?.remove()
+  const style = doc.createElement("style")
+  style.id = styleId
+  style.textContent = css
+  ;(doc.head || doc.documentElement).appendChild(style)
+  function ensureRoot() {
+    if (root?.isConnected) return root
+    remove()
+    if (!doc.body) return null
+    root = doc.createElement("button")
+    root.id = id
+    root.type = "button"
+    root.innerHTML = boost
+      ? '<span class="wrp-topline"><span class="wrp-label">全书进度</span><span class="wrp-chapter"></span><strong class="wrp-value">--%</strong></span><span class="wrp-track" aria-hidden="true"><span class="wrp-fill"></span></span>'
+      : '<span class="wrp-track"><span class="wrp-fill"></span></span><span class="wrp-value">…</span>'
+    root.addEventListener("click", () => {
+      doc.querySelector(".readerControls_item.catalog")?.click()
+      followUp()     })
+    doc.body.appendChild(root)
+    return root   }
+  function render(progress) {
+    const element = ensureRoot()
+    if (!element) return
+    const chapter = (doc.querySelector(".readerCatalog_list_item_selected .readerCatalog_list_item_title_text")?.textContent ||
+      doc.querySelector(".renderTargetPageInfo_header_chapterTitle")?.textContent || "当前章节").trim()
+    const value = formatProgress(progress)
+    element.style.setProperty("--wrp-progress", progress + "%")
+    element.title = chapter + " · 已读 " + value + "%（点击打开目录）"
+    element.setAttribute("aria-label", "全书阅读进度 " + value + "%，" + chapter + "，点击打开目录")
+    const valueNode = element.querySelector(".wrp-value")
+    const chapterNode = element.querySelector(".wrp-chapter")
+    if (valueNode && valueNode.textContent !== value + "%") valueNode.textContent = value + "%"
+    if (chapterNode && chapterNode.textContent !== chapter) chapterNode.textContent = chapter
+    if (boost) {
+      const center = readPagerCenter(doc, win.getComputedStyle.bind(win))
+      const height = element.getBoundingClientRect().height
+      if (center !== null && Number.isFinite(height) && Number.isFinite(win.innerHeight)) {
+        element.style.setProperty("--wrp-bottom", Math.max(18, Math.round(win.innerHeight - center - height / 2)) + "px")       } else element.style.removeProperty("--wrp-bottom")
+      if (lastProgress !== null && lastProgress !== progress) {
+        element.classList.remove("wrp-changed")
+        void element.offsetWidth
+        element.classList.add("wrp-changed")       }
+      element.classList.add("wrp-visible")     }
+    lastProgress = progress   }
+  return { render, remove, destroy() { remove(); style.remove() }, id } }
 
-  // 脚本一旦被执行，第一时间留下痕迹；控制台若连这条都没有，就是脚本根本没被注入
-  log("脚本已开始执行");
+function startStandalone(win, doc, kind, css) {
+  const key = kind === "boost" ? "__WR_READING_PROGRESS_BOOST__" : "__WR_READING_PROGRESS_USERSCRIPT__"
+  win[key]?.destroy()
+  let observer = null
+  let widget = null
+  let stopped = false
+  const ready = () => {
+    if (stopped || observer) return
+    widget = createWidget(doc, win, kind, css, () => observer?.followUp())
+    const refresh = () => {
+      if (win.location.hostname !== "weread.qq.com" || !win.location.pathname.startsWith("/web/reader")) {
+        widget.remove()
+        return       }
+      const progress = readProgress(doc)
+      if (progress === null) widget.remove()
+      else widget.render(progress)     }
+    observer = observeReader(win, doc, refresh, (target) => {
+      const element = target.nodeType === 1 ? target : target.parentElement
+      return Boolean(element?.closest?.("#" + widget.id))     })   }
+  const destroy = () => {
+    if (stopped) return
+    stopped = true
+    doc.removeEventListener("DOMContentLoaded", ready)
+    win.removeEventListener("pagehide", onPageHide)
+    observer?.destroy()
+    widget?.destroy()
+    if (win[key]?.destroy === destroy) delete win[key]   }
+  const onPageHide = (event) => { if (!event.persisted) destroy() }
+  win[key] = { destroy, refresh: () => observer?.followUp() }
+  win.addEventListener("pagehide", onPageHide)
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", ready, { once: true })
+  else ready() }
 
-  // ---------------------------------------------------------------------------
-  // 样式（类名加 wrp- 前缀，避免与微信读书自身样式冲突）
-  // ---------------------------------------------------------------------------
-  var styleInjected = false;
-
-  function injectStyle() {
-    if (styleInjected) return;
-    styleInjected = true;
-
-    var css = [
-      "#" + WIDGET_ID + " {",
-      "  position: fixed;",
-      "  left: 50%;",
-      "  bottom: 20px;",
-      "  transform: translateX(-50%);",
-      "  z-index: 99999;",
-      "  display: flex;",
-      "  align-items: center;",
-      "  gap: 10px;",
-      "  padding: 7px 14px;",
-      "  border-radius: 999px;",
-      "  background: rgba(255, 255, 255, 0.72);",
-      "  border: 1px solid rgba(0, 0, 0, 0.06);",
-      "  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);",
-      "  backdrop-filter: blur(12px) saturate(1.4);",
-      "  -webkit-backdrop-filter: blur(12px) saturate(1.4);",
-      '  font-family: -apple-system, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;',
-      "  cursor: pointer;",
-      "  user-select: none;",
-      "  -webkit-user-select: none;",
-      "  opacity: 0.55;",
-      "  transition: opacity 0.3s ease, transform 0.3s ease, box-shadow 0.3s ease;",
-      "}",
-      "#" + WIDGET_ID + ":hover {",
-      "  opacity: 1;",
-      "  transform: translateX(-50%) translateY(-2px);",
-      "  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);",
-      "}",
-      'body[data-theme="dark"] #' + WIDGET_ID + " {",
-      "  background: rgba(30, 30, 32, 0.72);",
-      "  border-color: rgba(255, 255, 255, 0.08);",
-      "  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);",
-      "}",
-      "#" + WIDGET_ID + " .wrp-track {",
-      "  width: 140px;",
-      "  height: 6px;",
-      "  border-radius: 999px;",
-      "  background: rgba(128, 128, 128, 0.25);",
-      "  overflow: hidden;",
-      "  flex-shrink: 0;",
-      "}",
-      "#" + WIDGET_ID + " .wrp-fill {",
-      "  display: block;",
-      "  height: 100%;",
-      "  width: 0%;",
-      "  border-radius: 999px;",
-      "  background: linear-gradient(90deg, #07c160, #00b8d4);",
-      "  transition: width 0.4s ease;",
-      "}",
-      "#" + WIDGET_ID + " .wrp-pct {",
-      "  font-size: 12px;",
-      "  font-weight: 600;",
-      "  line-height: 1;",
-      "  color: rgba(0, 0, 0, 0.75);",
-      "  font-variant-numeric: tabular-nums;",
-      "  letter-spacing: 0.02em;",
-      "  min-width: 3.2em;",
-      "  text-align: right;",
-      "}",
-      'body[data-theme="dark"] #' + WIDGET_ID + " .wrp-pct {",
-      "  color: rgba(255, 255, 255, 0.85);",
-      "}",
-    ].join("\n");
-
-    if (typeof GM_addStyle === "function") {
-      GM_addStyle(css);
-      return;
-    }
-    var style = document.createElement("style");
-    style.id = STYLE_ID;
-    style.textContent = css;
-    document.head.appendChild(style);
-  }
-
-  // ---------------------------------------------------------------------------
-  // 进度读取
-  //   优先：目录/笔记面板里的精确选择器
-  //   兜底：全文档 textContent 里搜 “当前读到 xx%” / “已读到 xx%”
-  //   注意用 textContent 而不是 innerText —— 面板 display:none 时 innerText 读不到
-  // ---------------------------------------------------------------------------
-  function readProgress() {
-    var nodes = document.querySelectorAll(
-      ".readerCatalog_list_item_meta_progress, .wr_reader_note_panel_header_cell_info_info"
-    );
-    for (var i = 0; i < nodes.length; i++) {
-      var m = (nodes[i].textContent || "").match(/(\d+(?:\.\d+)?)\s*%/);
-      if (m) {
-        log("通过面板选择器读到进度:", m[1] + "%", "（元素类名:", nodes[i].className + "）");
-        return Math.min(100, Math.max(0, parseFloat(m[1])));
-      }
-    }
-
-    // 兜底：全文档文本扫描（含隐藏元素）
-    var bodyText = document.body ? document.body.textContent : "";
-    var m2 = bodyText.match(/(?:当前读到|已读到)\s*(\d+(?:\.\d+)?)\s*%/);
-    if (m2) {
-      log("通过全文档文本扫描读到进度:", m2[1] + "%");
-      return Math.min(100, Math.max(0, parseFloat(m2[1])));
-    }
-
-    return null;
-  }
-
-  function readChapterTitle() {
-    var el = document.querySelector(".renderTargetPageInfo_header_chapterTitle");
-    return el ? (el.textContent || "").trim() : "";
-  }
-
-  // ---------------------------------------------------------------------------
-  // 组件
-  // ---------------------------------------------------------------------------
-  var pill = null;
-  var fillEl = null;
-  var pctEl = null;
-  var lastPct = null;
-  var everFound = false;
-
-  function createWidget() {
-    if (document.getElementById(WIDGET_ID)) return;
-    injectStyle();
-
-    pill = document.createElement("div");
-    pill.id = WIDGET_ID;
-    pill.title = "阅读进度（点击打开目录）";
-
-    var track = document.createElement("span");
-    track.className = "wrp-track";
-    fillEl = document.createElement("span");
-    fillEl.className = "wrp-fill";
-    track.appendChild(fillEl);
-
-    pctEl = document.createElement("span");
-    pctEl.className = "wrp-pct";
-    pctEl.textContent = "…";
-
-    pill.appendChild(track);
-    pill.appendChild(pctEl);
-
-    // 点击进度条打开微信读书自带的目录面板，方便跳转章节
-    pill.addEventListener("click", function () {
-      var catalogBtn = document.querySelector(".readerControls_item.catalog");
-      if (catalogBtn) catalogBtn.click();
-    });
-
-    document.body.appendChild(pill);
-    log("进度条组件已创建");
-  }
-
-  function render(pct) {
-    fillEl.style.width = pct + "%";
-    var text = (Math.round(pct * 10) / 10) + "%";
-    pctEl.textContent = text;
-
-    var chapter = readChapterTitle();
-    pill.title = (chapter ? chapter + " · " : "") + "已读 " + text + "（点击打开目录）";
-  }
-
-  function tick() {
-    var pct = readProgress();
-    if (pct !== null) {
-      if (!everFound) {
-        everFound = true;
-        log("首次获取到进度");
-      }
-      if (pct !== lastPct) {
-        lastPct = pct;
-        render(pct);
-        log("进度更新为", pct + "%");
-      }
-    } else if (!everFound) {
-      log("暂未在页面中找到进度文案，继续监听 DOM 变化…");
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // 启动：建组件 + MutationObserver 监听 + 轮询兜底
-  // ---------------------------------------------------------------------------
-  function start() {
-    log("脚本已注入，当前页面:", location.href);
-
-    createWidget();
-    tick();
-
-    var timer = null;
-    var observer = new MutationObserver(function () {
-      if (timer) return;
-      timer = setTimeout(function () {
-        timer = null;
-        tick();
-      }, 500);
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-    log("MutationObserver 已启动");
-
-    // 兜底轮询，防止个别路径下 DOM 变化没被观察到
-    setInterval(tick, 3000);
-  }
-
-  if (document.body) {
-    start();
-  } else {
-    document.addEventListener("DOMContentLoaded", start);
-  }
+startStandalone(window, document, "userscript", "#wr-progress-pill { --wrp-progress: 0%; position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 99999; display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 999px; background: rgba(255,255,255,.72); border: 1px solid rgba(0,0,0,.06); box-shadow: 0 4px 16px rgba(0,0,0,.08); backdrop-filter: blur(12px) saturate(1.4); font-family: -apple-system, \"PingFang SC\", \"Helvetica Neue\", sans-serif; cursor: pointer; opacity: .55; transition: opacity .3s, transform .3s; }\n#wr-progress-pill:hover { opacity: 1; transform: translateX(-50%) translateY(-2px); }\nbody[data-theme=\"dark\"] #wr-progress-pill { background: rgba(30,30,32,.72); border-color: rgba(255,255,255,.08); }\n#wr-progress-pill .wrp-track { width: 140px; height: 6px; border-radius: 999px; background: rgba(128,128,128,.25); overflow: hidden; }\n#wr-progress-pill .wrp-fill { display: block; height: 100%; width: var(--wrp-progress); border-radius: inherit; background: linear-gradient(90deg,#07c160,#00b8d4); transition: width .4s; }\n#wr-progress-pill .wrp-value { font-size: 12px; font-weight: 600; color: rgba(0,0,0,.75); font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right; }\nbody[data-theme=\"dark\"] #wr-progress-pill .wrp-value { color: rgba(255,255,255,.85); }\n");
 })();

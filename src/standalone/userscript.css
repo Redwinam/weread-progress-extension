@@ -1,0 +1,7 @@
+#wr-progress-pill { --wrp-progress: 0%; position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 99999; display: flex; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 999px; background: rgba(255,255,255,.72); border: 1px solid rgba(0,0,0,.06); box-shadow: 0 4px 16px rgba(0,0,0,.08); backdrop-filter: blur(12px) saturate(1.4); font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; cursor: pointer; opacity: .55; transition: opacity .3s, transform .3s; }
+#wr-progress-pill:hover { opacity: 1; transform: translateX(-50%) translateY(-2px); }
+body[data-theme="dark"] #wr-progress-pill { background: rgba(30,30,32,.72); border-color: rgba(255,255,255,.08); }
+#wr-progress-pill .wrp-track { width: 140px; height: 6px; border-radius: 999px; background: rgba(128,128,128,.25); overflow: hidden; }
+#wr-progress-pill .wrp-fill { display: block; height: 100%; width: var(--wrp-progress); border-radius: inherit; background: linear-gradient(90deg,#07c160,#00b8d4); transition: width .4s; }
+#wr-progress-pill .wrp-value { font-size: 12px; font-weight: 600; color: rgba(0,0,0,.75); font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right; }
+body[data-theme="dark"] #wr-progress-pill .wrp-value { color: rgba(255,255,255,.85); }

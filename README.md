@@ -79,6 +79,8 @@ pnpm dev
 
 Plasmo 会在开发模式下生成可加载的扩展目录。
 
+独立脚本的源码位于 `src/`，修改后运行 `pnpm build:standalone` 重新生成可直接安装的 `main.js` 和可粘贴的 `arc-boost.js`。运行 `pnpm test` 执行 Node 单元测试。
+
 ## 构建与打包
 
 ```bash

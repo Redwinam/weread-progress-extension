@@ -6,9 +6,11 @@
   "author": "redwinam",
   "license": "CC-BY-NC-4.0",
   "scripts": {
-    "dev": "plasmo dev --target=chrome-mv3",
-    "build": "plasmo build --target=chrome-mv3",
-    "package": "plasmo package --target=chrome-mv3"
+    "dev": "plasmo dev --target=chrome-mv3 --src-path=.",
+    "build": "plasmo build --target=chrome-mv3 --src-path=.",
+    "package": "plasmo package --target=chrome-mv3 --src-path=.",
+    "build:standalone": "node scripts/build-standalone.mjs",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "plasmo": "0.90.5",
